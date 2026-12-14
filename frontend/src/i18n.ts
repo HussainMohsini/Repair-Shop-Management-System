@@ -100,6 +100,16 @@ const en = {
   viewAll: "View all", markAllRead: "Mark all read", customerSince: "Since",
   invoiced: "Invoiced", byStatus: "By status", overview: "Overview",
   placeholder: "Placeholder",
+  // dashboard home
+  welcomeBack: "Welcome Back", welcomeSub: "Manage your repair shop easily and efficiently.",
+  searchHint: "Search repairs, customers or devices…", pending: "Pending",
+  salesOverview: "Sales Overview", sales: "Sales", orders: "Orders",
+  recentRepairs: "Recent Repairs", upcoming: "Upcoming Deadlines",
+  quickActions: "Quick Actions", systemOnline: "System Online",
+  allRunning: "All services are running smoothly!",
+  newRepair: "New Repair", addCustomer: "Add Customer", addProduct: "Add Product",
+  viewReports: "View Reports", view: "View", upgradeToPro: "Upgrade to Pro",
+  upgradeSub: "Get more features, unlimited access!", goPro: "Go Pro",
 };
 
 export type Lang = "en" | "fa";
@@ -191,6 +201,15 @@ const fa: typeof en = {
   customerSince: "از تاریخ", invoiced: "فاکتور شده",
   byStatus: "بر اساس حالت", overview: "مرور کلی",
   placeholder: "متن راهنما",
+  welcomeBack: "خوش آمدید", welcomeSub: "دوکان ترمیم خود را به آسانی اداره کنید.",
+  searchHint: "جستجوی ترمیمات، مشتریان یا دستگاه‌ها…", pending: "در انتظار",
+  salesOverview: "مرور فروشات", sales: "فروشات", orders: "حواله‌ها",
+  recentRepairs: "ترمیمات اخیر", upcoming: "تاریخ‌های نزدیک",
+  quickActions: "عملیات سریع", systemOnline: "سیستم آنلاین",
+  allRunning: "تمام سرویس‌ها به درستی کار می‌کنند!",
+  newRepair: "ترمیم جدید", addCustomer: "افزودن مشتری", addProduct: "افزودن محصول",
+  viewReports: "دیدن گزارشات", view: "دیدن", upgradeToPro: "ارتقا به نسخه پرو",
+  upgradeSub: "امکانات بیشتر، دسترسی نامحدود!", goPro: "ارتقا",
 };
 
 const dicts: Record<Lang, typeof en> = { en, fa };

@@ -50,7 +50,10 @@ export function usePagedList(path: string, extraParams: Record<string, any> = {}
   const [data, setData] = useState<{ items: any[]; total: number }>({ items: [], total: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<any>(null);
-  const [params, setParams] = useState<Record<string, any>>({ page: 1, page_size: 15, search: "", ...extraParams });
+  const [params, setParams] = useState<Record<string, any>>({
+    page: 1, page_size: 15,
+    search: new URLSearchParams(window.location.search).get("search") || "",
+    ...extraParams });
   const reload = () => {
     setLoading(true);
     api.get(path + qs(params))
