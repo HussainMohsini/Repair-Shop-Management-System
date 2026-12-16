@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 from pydantic import BaseModel, Field
@@ -12,7 +13,7 @@ class PurchaseItemIn(BaseModel):
 
 class PurchaseIn(BaseModel):
     supplier_id: int
-    purchase_date: str | None = None  # ISO date, defaults to today
+    purchase_date: date | None = None  # defaults to today
     currency: str = Field(default="AFN", min_length=3, max_length=3)
     items: list[PurchaseItemIn] = Field(min_length=1)
     other_charges: Decimal = Field(default=Decimal("0"), ge=0)
@@ -22,7 +23,7 @@ class PurchaseIn(BaseModel):
 
 class PurchaseUpdateIn(BaseModel):
     supplier_id: int | None = None
-    purchase_date: str | None = None
+    purchase_date: date | None = None
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     items: list[PurchaseItemIn] | None = Field(default=None, min_length=1)
     other_charges: Decimal | None = Field(default=None, ge=0)

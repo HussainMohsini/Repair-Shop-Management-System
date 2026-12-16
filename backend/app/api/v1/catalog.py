@@ -30,7 +30,8 @@ def list_services(params: ListParams = Depends(), include_inactive: bool = False
         rows = [r for r in rows if r.get("category_id") == category_id]
     rows = search_filter(rows, params.search, ["name", "code", "description"])
     page = paginate(rows, params.page, params.page_size,
-                    params.sort_by, params.sort_order, {"id", "name", "default_price"})
+                    params.sort_by, params.sort_order, {"id", "name", "default_price"},
+                    numeric_sorts={"default_price"})
     for r in page["items"]:
         r["category"] = store.get("service_categories", r.get("category_id") or -1)
     return page
@@ -59,8 +60,14 @@ def update_service(sid: int, body: ServiceUpdateIn,
     s = get_owned(ctx, "services", sid, "Service")
     patch = {k: (str(v) if k == "default_price" and v is not None else v)
              for k, v in body.model_dump().items() if v is not None}
+    if "currency" in patch and patch["currency"]:
+        patch["currency"] = str(patch["currency"]).upper()
     if "category_id" in patch:
         get_owned(ctx, "service_categories", patch["category_id"], "Category")
+    if patch.get("code") and store.exists_unique("services", ctx.business_id,
+                                                 "code", patch["code"],
+                                                 exclude_id=sid):
+        raise conflict("A service with this code already exists.")
     s = store.update("services", sid, patch)
     audit(ctx.user_id, ctx.business_id, "service.update", "services", sid)
     return s
@@ -126,13 +133,17 @@ def create_product(body: ProductIn,
         get_owned(ctx, "product_categories", body.category_id, "Category")
     if body.supplier_id:
         get_owned(ctx, "suppliers", body.supplier_id, "Supplier")
-    p = store.insert("products", {
-        **{k: (str(v) if k in ("purchase_cost", "selling_price") else v)
-           for k, v in body.model_dump().items() if k != "custom_fields"},
-        "currency": body.currency.upper(), "business_id": ctx.business_id,
-        "is_active": True, "created_at": utcnow()})
-    if body.custom_fields:
-        validate_and_store(ctx.business_id, "product", p["id"], body.custom_fields)
+    def tx():
+        p = store.insert("products", {
+            **{k: (str(v) if k in ("purchase_cost", "selling_price") else v)
+               for k, v in body.model_dump().items() if k != "custom_fields"},
+            "currency": body.currency.upper(), "business_id": ctx.business_id,
+            "is_active": True, "created_at": utcnow()})
+        if body.custom_fields:
+            validate_and_store(ctx.business_id, "product", p["id"],
+                               body.custom_fields)
+        return p
+    p = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "product.create", "products", p["id"],
           {"name": p["name"]})
     return _product_view(ctx, p)
@@ -158,9 +169,18 @@ def update_product(pid: int, body: ProductUpdateIn,
         raise conflict("A product with this SKU already exists.")
     if "category_id" in patch and patch["category_id"]:
         get_owned(ctx, "product_categories", patch["category_id"], "Category")
-    p = store.update("products", pid, patch)
-    if body.custom_fields is not None:
-        validate_and_store(ctx.business_id, "product", pid, body.custom_fields)
+    if patch.get("supplier_id"):
+        get_owned(ctx, "suppliers", patch["supplier_id"], "Supplier")
+    if "currency" in patch and patch["currency"]:
+        patch["currency"] = str(patch["currency"]).upper()
+
+    def tx():
+        out = store.update("products", pid, patch)
+        if body.custom_fields is not None:
+            validate_and_store(ctx.business_id, "product", pid,
+                               body.custom_fields)
+        return out
+    p = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "product.update", "products", pid, patch)
     return _product_view(ctx, p)
 

@@ -85,16 +85,19 @@ def create_customer(body: CustomerIn,
                          "message": "A customer with the same name or phone "
                                     "already exists.",
                          "existing_ids": dupes})
-    c = store.insert("customers", {
-        "business_id": ctx.business_id, "name": body.name,
-        "phone": body.phone, "alt_phone": body.alt_phone, "email": body.email,
-        "reference_code": body.reference_code, "notes": body.notes,
-        "is_archived": False, "created_at": utcnow(), "updated_at": utcnow(),
-        "created_by": ctx.user_id})
-    _save_addresses(c["id"], ctx.business_id, body.addresses)
-    if body.custom_fields:
-        validate_and_store(ctx.business_id, "customer", c["id"],
-                           body.custom_fields)
+    def tx():
+        c = store.insert("customers", {
+            "business_id": ctx.business_id, "name": body.name,
+            "phone": body.phone, "alt_phone": body.alt_phone, "email": body.email,
+            "reference_code": body.reference_code, "notes": body.notes,
+            "is_archived": False, "created_at": utcnow(), "updated_at": utcnow(),
+            "created_by": ctx.user_id})
+        _save_addresses(c["id"], ctx.business_id, body.addresses)
+        if body.custom_fields:
+            validate_and_store(ctx.business_id, "customer", c["id"],
+                               body.custom_fields)
+        return c
+    c = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "customer.create", "customers", c["id"],
           {"name": c["name"]})
     out = _view(ctx, c, detail=True)
@@ -117,12 +120,16 @@ def update_customer(customer_id: int, body: CustomerUpdateIn,
     patch = {k: v for k, v in body.model_dump().items()
              if v is not None and k not in ("addresses", "custom_fields")}
     patch["updated_at"] = utcnow()
-    c = store.update("customers", customer_id, patch)
-    if body.addresses is not None:
-        _save_addresses(customer_id, ctx.business_id, body.addresses)
-    if body.custom_fields is not None:
-        validate_and_store(ctx.business_id, "customer", customer_id,
-                           body.custom_fields)
+
+    def tx():
+        out = store.update("customers", customer_id, patch)
+        if body.addresses is not None:
+            _save_addresses(customer_id, ctx.business_id, body.addresses)
+        if body.custom_fields is not None:
+            validate_and_store(ctx.business_id, "customer", customer_id,
+                               body.custom_fields)
+        return out
+    c = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "customer.update", "customers",
           customer_id, patch)
     return _view(ctx, c, detail=True)

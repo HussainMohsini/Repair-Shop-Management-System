@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, qs } from "../api";
 import { useT } from "../i18n";
 
@@ -47,19 +48,23 @@ export function Field({ label, error, required, children }: { label: string; err
 
 /** Generic list-page hook: server-side search/filter/sort/paginate (SRS 6.4). */
 export function usePagedList(path: string, extraParams: Record<string, any> = {}) {
+  const [sp] = useSearchParams();
+  const urlSearch = sp.get("search") || "";
   const [data, setData] = useState<{ items: any[]; total: number }>({ items: [], total: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<any>(null);
   const [params, setParams] = useState<Record<string, any>>({
-    page: 1, page_size: 15,
-    search: new URLSearchParams(window.location.search).get("search") || "",
-    ...extraParams });
+    page: 1, page_size: 15, search: urlSearch, ...extraParams });
   const reload = () => {
-    setLoading(true);
+    setLoading(true); setError(null);
     api.get(path + qs(params))
       .then(setData).catch(setError).finally(() => setLoading(false));
   };
   useEffect(reload, [JSON.stringify(params)]);
+  // global topbar search navigates with ?search= — keep the list in sync
+  useEffect(() => {
+    setParams((p) => p.search === urlSearch ? p : { ...p, search: urlSearch, page: 1 });
+  }, [urlSearch]);
   return { data, loading, error, params, setParams, reload };
 }
 

@@ -4,10 +4,12 @@ const BASE = "/api/v1";
 let accessToken: string | null = localStorage.getItem("rms.at");
 let refreshToken: string | null = localStorage.getItem("rms.rt");
 let businessId: number | null = JSON.parse(localStorage.getItem("rms.bid") || "null");
+let roleId: number | null = JSON.parse(localStorage.getItem("rms.rid") || "null");
 
 export const session = {
   get token() { return accessToken; },
   get businessId() { return businessId; },
+  get roleId() { return roleId; },
   setTokens(at: string | null, rt: string | null) {
     accessToken = at; refreshToken = rt;
     if (at) localStorage.setItem("rms.at", at); else localStorage.removeItem("rms.at");
@@ -18,7 +20,12 @@ export const session = {
     if (id) localStorage.setItem("rms.bid", String(id));
     else localStorage.removeItem("rms.bid");
   },
-  clear() { this.setTokens(null, null); this.setBusiness(null); },
+  setRole(id: number | null) {
+    roleId = id;
+    if (id) localStorage.setItem("rms.rid", String(id));
+    else localStorage.removeItem("rms.rid");
+  },
+  clear() { this.setTokens(null, null); this.setBusiness(null); this.setRole(null); },
 };
 
 export class ApiError extends Error {
@@ -37,6 +44,7 @@ async function raw(path: string, opts: RequestInit = {}, retry = true): Promise<
   };
   if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
   if (businessId) headers["X-Business-Id"] = String(businessId);
+  if (roleId) headers["X-Role-Id"] = String(roleId);
   const res = await fetch(BASE + path, { ...opts, headers });
   if (res.status === 401 && retry && refreshToken) {
     const ok = await tryRefresh();
@@ -50,15 +58,26 @@ async function raw(path: string, opts: RequestInit = {}, retry = true): Promise<
   return body;
 }
 
+let refreshing: Promise<boolean> | null = null;
+
 async function tryRefresh(): Promise<boolean> {
-  const res = await fetch(`${BASE}/auth/refresh`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  });
-  if (!res.ok) return false;
-  const b = await res.json();
-  session.setTokens(b.access_token, b.refresh_token);
-  return true;
+  // serialize refreshes — concurrent 401s must not rotate the token twice
+  if (refreshing) return refreshing;
+  refreshing = (async () => {
+    try {
+      const res = await fetch(`${BASE}/auth/refresh`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!res.ok) return false;
+      const b = await res.json();
+      session.setTokens(b.access_token, b.refresh_token);
+      return true;
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
 }
 
 export const api = {
@@ -67,6 +86,19 @@ export const api = {
     raw(p, { method: "POST", body: body instanceof FormData ? body : JSON.stringify(body ?? {}) }),
   put: (p: string, body?: any) => raw(p, { method: "PUT", body: JSON.stringify(body ?? {}) }),
   del: (p: string) => raw(p, { method: "DELETE" }),
+  /** Authenticated file download — plain <a href> sends no Authorization header. */
+  async download(p: string, filename: string) {
+    const headers: Record<string, string> = {};
+    if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
+    if (businessId) headers["X-Business-Id"] = String(businessId);
+    if (roleId) headers["X-Role-Id"] = String(roleId);
+    const res = await fetch(BASE + p, { headers });
+    if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url; a.download = filename; a.click();
+    URL.revokeObjectURL(url);
+  },
 };
 
 export function qs(params: Record<string, any>): string {

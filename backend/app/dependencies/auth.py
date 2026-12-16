@@ -47,7 +47,8 @@ def get_current_user(request: Request,
 
 def get_ctx(request: Request,
             user: dict = Depends(get_current_user),
-            x_business_id: int | None = Header(default=None)) -> Ctx:
+            x_business_id: int | None = Header(default=None),
+            x_role_id: int | None = Header(default=None)) -> Ctx:
     ctx = Ctx(user=user, request_id=getattr(request.state, "request_id", ""))
     if x_business_id is not None:
         member = store.find_one("business_users", business_id=x_business_id,
@@ -59,7 +60,16 @@ def get_ctx(request: Request,
             raise forbidden("Business not found.")
         ctx.member = member
         ctx.business_id = x_business_id
-        ctx.permissions = member_permissions(member["id"])
+        if x_role_id is not None and member.get("custom_permissions") is None:
+            # session role: the member may only act as a role they hold
+            held = store.find_one("user_roles", member_id=member["id"],
+                                  role_id=x_role_id)
+            role = held and store.get("roles", x_role_id)
+            if not role or role.get("business_id") != x_business_id:
+                raise forbidden("You do not hold that role.")
+            ctx.permissions = set(role.get("permissions", []))
+        else:
+            ctx.permissions = member_permissions(member["id"])
     return ctx
 
 

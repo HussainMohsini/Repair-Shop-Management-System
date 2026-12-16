@@ -24,11 +24,21 @@ inventory_router = APIRouter(prefix="/inventory", tags=["inventory"])
 def _totals(items: list[dict], other_charges, discount) -> dict:
     subtotal = Decimal("0")
     for it in items:
-        it["line_total"] = str(Decimal(str(it["quantity"]))
-                               * Decimal(str(it["unit_cost"]))
-                               - Decimal(str(it.get("discount", 0))))
+        gross = Decimal(str(it["quantity"])) * Decimal(str(it["unit_cost"]))
+        disc = Decimal(str(it.get("discount", 0)))
+        if disc > gross:
+            raise unprocessable(
+                "Line discount cannot exceed the line gross.",
+                [{"field": "discount",
+                  "message": f"Maximum is {gross} for "
+                             f"product {it['product_id']}."}])
+        it["line_total"] = str(gross - disc)
         subtotal += Decimal(it["line_total"])
     grand = subtotal + Decimal(str(other_charges)) - Decimal(str(discount))
+    if grand < 0:
+        raise unprocessable("Purchase total cannot be negative.",
+                            [{"field": "discount",
+                              "message": "Discount exceeds the subtotal."}])
     return {"items": items, "subtotal": str(subtotal),
             "grand_total": str(grand)}
 
@@ -70,20 +80,25 @@ def create_purchase(body: PurchaseIn,
                       "unit_cost": str(it.unit_cost),
                       "discount": str(it.discount)})
     t = _totals(items, body.other_charges, body.discount)
-    p = store.insert("purchases", {
-        "business_id": ctx.business_id,
-        "purchase_number": doc_number(ctx, "purchase"),
-        "supplier_id": body.supplier_id,
-        "purchase_date": body.purchase_date or utcnow()[:10],
-        "currency": body.currency.upper(), "status": "draft",
-        "other_charges": str(body.other_charges),
-        "discount": str(body.discount),
-        "subtotal": t["subtotal"], "grand_total": t["grand_total"],
-        "notes": body.notes, "created_by": ctx.user_id,
-        "created_at": utcnow()})
-    for it in t["items"]:
-        store.insert("purchase_items", {"business_id": ctx.business_id,
-                                        "purchase_id": p["id"], **it})
+
+    def tx():
+        p = store.insert("purchases", {
+            "business_id": ctx.business_id,
+            "purchase_number": doc_number(ctx, "purchase"),
+            "supplier_id": body.supplier_id,
+            "purchase_date": (str(body.purchase_date)
+                              if body.purchase_date else utcnow()[:10]),
+            "currency": body.currency.upper(), "status": "draft",
+            "other_charges": str(body.other_charges),
+            "discount": str(body.discount),
+            "subtotal": t["subtotal"], "grand_total": t["grand_total"],
+            "notes": body.notes, "created_by": ctx.user_id,
+            "created_at": utcnow()})
+        for it in t["items"]:
+            store.insert("purchase_items", {"business_id": ctx.business_id,
+                                            "purchase_id": p["id"], **it})
+        return p
+    p = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "purchase.create", "purchases", p["id"],
           {"purchase_number": p["purchase_number"]})
     return _view(ctx, p)
@@ -102,9 +117,13 @@ def update_purchase(pid: int, body: PurchaseUpdateIn,
         raise bad_request("Only draft purchases can be edited.")
     patch = {k: v for k, v in body.model_dump().items()
              if v is not None and k != "items"}
+    if patch.get("supplier_id"):
+        get_owned(ctx, "suppliers", patch["supplier_id"], "Supplier")
+    if "currency" in patch and patch["currency"]:
+        patch["currency"] = patch["currency"].upper()
+    if "purchase_date" in patch:
+        patch["purchase_date"] = str(patch["purchase_date"])
     if body.items is not None:
-        for row in store.find("purchase_items", purchase_id=pid):
-            store.delete("purchase_items", row["id"])
         items = []
         for it in body.items:
             get_owned(ctx, "products", it.product_id, "Product")
@@ -113,10 +132,24 @@ def update_purchase(pid: int, body: PurchaseUpdateIn,
                           "discount": str(it.discount)})
         t = _totals(items, patch.get("other_charges", p["other_charges"]),
                     patch.get("discount", p["discount"]))
-        patch.update({"subtotal": t["subtotal"], "grand_total": t["grand_total"]})
-        for it in t["items"]:
-            store.insert("purchase_items", {"business_id": ctx.business_id,
-                                            "purchase_id": pid, **it})
+
+        def tx():
+            for row in store.find("purchase_items", purchase_id=pid):
+                store.delete("purchase_items", row["id"])
+            for it in t["items"]:
+                store.insert("purchase_items",
+                             {"business_id": ctx.business_id,
+                              "purchase_id": pid, **it})
+            p2 = dict(patch)
+            p2.update({"subtotal": t["subtotal"],
+                       "grand_total": t["grand_total"]})
+            for k in ("other_charges", "discount"):
+                if k in p2:
+                    p2[k] = str(p2[k])
+            return store.update("purchases", pid, p2)
+        p = store.transaction(tx)
+        audit(ctx.user_id, ctx.business_id, "purchase.update", "purchases", pid)
+        return _view(ctx, p)
     for k in ("other_charges", "discount"):
         if k in patch:
             patch[k] = str(patch[k])
@@ -130,24 +163,22 @@ def receive_purchase(pid: int, body: ReceiveIn,
                      ctx: Ctx = Depends(require("purchases.receive"))):
     """Workflow C.3 — atomic + idempotent all-at-once receiving."""
     idem = body.idempotency_key
-    if idem:
-        existing = store.idem_get(ctx.business_id, "purchase_receive", idem)
-        if existing:
-            return existing
     p = get_owned(ctx, "purchases", pid, "Purchase")
-    if p["status"] == "received":
-        result = _view(ctx, p)          # idempotent: repeated receive is a no-op
-        if idem:
-            store.idem_put(ctx.business_id, "purchase_receive", idem, result)
-        return result
     if p["status"] == "cancelled":
         raise bad_request("A cancelled purchase cannot be received.")
 
-    items = store.find("purchase_items", purchase_id=pid)
-    if not items:
-        raise unprocessable("Purchase has no line items.")
-
     def tx():
+        # idempotency check inside the lock — no double-receive race
+        if idem:
+            existing = store.idem_get(ctx.business_id, "purchase_receive", idem)
+            if existing:
+                return existing, False
+        cur = store.get("purchases", pid)
+        if cur["status"] == "received":
+            return cur, False   # repeated receive is a no-op
+        items = store.find("purchase_items", purchase_id=pid)
+        if not items:
+            raise unprocessable("Purchase has no line items.")
         for it in items:
             add_movement(ctx, it["product_id"], it["quantity"],
                          "purchase_receipt",
@@ -155,12 +186,13 @@ def receive_purchase(pid: int, body: ReceiveIn,
                          reason=f"Purchase {p['purchase_number']}")
         return store.update("purchases", pid, {
             "status": "received", "received_at": utcnow(),
-            "received_by": ctx.user_id})
-    p = store.transaction(tx)
-    notify_business(ctx.business_id, "purchase_received",
-                    f"Purchase {p['purchase_number']} received",
-                    body.note or "", "purchase", pid)
-    audit(ctx.user_id, ctx.business_id, "purchase.receive", "purchases", pid)
+            "received_by": ctx.user_id}), True
+    p, did_receive = store.transaction(tx)
+    if did_receive:
+        notify_business(ctx.business_id, "purchase_received",
+                        f"Purchase {p['purchase_number']} received",
+                        body.note or "", "purchase", pid)
+        audit(ctx.user_id, ctx.business_id, "purchase.receive", "purchases", pid)
     result = _view(ctx, p)
     if idem:
         store.idem_put(ctx.business_id, "purchase_receive", idem, result)
@@ -237,20 +269,23 @@ def movements(params: ListParams = Depends(), product_id: int | None = None,
 def adjust(body: AdjustmentIn,
            ctx: Ctx = Depends(require("inventory.adjust"))):
     idem = body.idempotency_key
-    if idem:
-        existing = store.idem_get(ctx.business_id, "adjustment", idem)
-        if existing:
-            return existing
     get_owned(ctx, "products", body.product_id, "Product")
-    m = store.transaction(lambda: add_movement(
-        ctx, body.product_id, body.quantity, "adjustment",
-        reason=body.reason, idempotency_key=idem))
+
+    def tx():
+        if idem:
+            existing = store.idem_get(ctx.business_id, "adjustment", idem)
+            if existing:
+                return existing
+        m = add_movement(ctx, body.product_id, body.quantity, "adjustment",
+                         reason=body.reason, idempotency_key=idem)
+        if idem:
+            store.idem_put(ctx.business_id, "adjustment", idem, m)
+        return m
+    m = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "inventory.adjust",
           "inventory_movements", m["id"],
           {"product_id": body.product_id, "qty": body.quantity,
            "reason": body.reason})
-    if idem:
-        store.idem_put(ctx.business_id, "adjustment", idem, m)
     return m
 
 

@@ -1,16 +1,17 @@
 """Authentication endpoints (SRS 7.1/7.2)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Header, Request
 
 from app.core.audit import audit
+from app.core.config import settings
 from app.core.errors import bad_request, unauthorized, unprocessable
 from app.core.ratelimit import rate_limit
 from app.core.security import (consume_reset_token, hash_password,
                                issue_reset_token, issue_tokens,
-                               resolve_access_token, revoke_all_user_tokens,
-                               revoke_refresh_token, rotate_refresh_token,
-                               verify_password)
+                               resolve_access_token, revoke_access_token,
+                               revoke_all_user_tokens, revoke_refresh_token,
+                               rotate_refresh_token, verify_password)
 from app.dependencies.auth import get_current_user
 from app.repositories.memory import store, utcnow
 from app.schemas.auth import (ChangePasswordIn, ForgotPasswordIn, LoginIn,
@@ -31,9 +32,14 @@ def _memberships(user_id: int) -> list[dict]:
     for m in store.find("business_users", user_id=user_id):
         b = store.get("businesses", m["business_id"])
         if b:
+            roles = [store.get("roles", ur["role_id"])
+                     for ur in store.find("user_roles", member_id=m["id"])]
             out.append({"member_id": m["id"], "business_id": b["id"],
                         "business_name": b["name"], "status": m["status"],
-                        "is_owner": m.get("is_owner", False)})
+                        "is_owner": m.get("is_owner", False),
+                        "custom_access": m.get("custom_permissions") is not None,
+                        "roles": [{"id": r["id"], "name": r["name"]}
+                                  for r in roles if r]})
     return out
 
 
@@ -75,8 +81,12 @@ def refresh(body: RefreshIn):
 
 
 @router.post("/logout")
-def logout(body: LogoutIn):
+def logout(body: LogoutIn,
+           authorization: str | None = Header(default=None)):
     revoke_refresh_token(body.refresh_token)
+    # revoke the caller's access token too — sessions must end on logout
+    if authorization and authorization.lower().startswith("bearer "):
+        revoke_access_token(authorization[7:].strip())
     return {"ok": True}
 
 
@@ -95,8 +105,11 @@ def forgot_password(body: ForgotPasswordIn, request: Request):
     token = issue_reset_token(user["id"])
     # No email provider is configured (SRS 22.2 deferred). In development the
     # token is returned so the flow can be exercised end-to-end; in production
-    # this must be delivered through an approved channel.
-    return {"ok": True, "reset_token_dev_only": token}
+    # it must be delivered through an approved channel and never returned.
+    out = {"ok": True}
+    if settings.environment != "production":
+        out["reset_token_dev_only"] = token
+    return out
 
 
 @router.post("/reset-password")

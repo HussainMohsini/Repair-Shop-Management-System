@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import FileResponse
 
 from app.core.config import settings
-from app.core.errors import bad_request, not_found, unprocessable
+from app.core.errors import bad_request, forbidden, not_found, unprocessable
 from app.dependencies.auth import Ctx, require, require_business
 from app.repositories.memory import store, utcnow
 from app.schemas.common import ListParams, date_filter, paginate
@@ -25,6 +25,11 @@ MAGIC = {b"\x89PNG": ".png", b"\xff\xd8\xff": ".jpg", b"%PDF": ".pdf",
          b"RIFF": ".webp"}
 ATTACHABLE = {"repair_order": "repair_orders", "device": "devices",
               "customer": "customers", "expense": "expenses"}
+# entity-scoped permissions required to upload/download attachments
+ATTACH_WRITE_PERM = {"repair_order": "repairs.update", "device": "devices.update",
+                     "customer": "customers.update", "expense": "expenses.update"}
+ATTACH_READ_PERM = {"repair_order": "repairs.view", "device": "devices.view",
+                    "customer": "customers.view", "expense": "expenses.view"}
 
 
 @notifications_router.get("")
@@ -88,6 +93,10 @@ async def upload(entity_type: str = Form(...), entity_id: int = Form(...),
                  ctx: Ctx = Depends(require_business)):
     if entity_type not in ATTACHABLE:
         raise bad_request(f"Cannot attach files to {entity_type}.")
+    # entity-scoped permission — generic business membership is not enough
+    if not ctx.has(ATTACH_WRITE_PERM[entity_type]):
+        raise forbidden(f"Missing permission: "
+                        f"{ATTACH_WRITE_PERM[entity_type]}")
     get_owned(ctx, ATTACHABLE[entity_type], entity_id, "Entity")
 
     data = await file.read()
@@ -99,6 +108,9 @@ async def upload(entity_type: str = Form(...), entity_id: int = Form(...),
     sniffed = _sniff_ext(data[:16])
     if sniffed is None:
         raise unprocessable("File content is not a supported image/PDF.")
+    # the saved file always carries the sniffed type — a PDF renamed to .png
+    # is never stored or served as an image (SRS 22.3)
+    ext = sniffed
 
     safe_name = f"{uuid.uuid4().hex}{ext}"
     dest_dir = Path(settings.upload_dir) / str(ctx.business_id)
@@ -122,6 +134,9 @@ def download(fid: int, ctx: Ctx = Depends(require_business)):
     rec = store.get("file_attachments", fid)
     if not rec or rec.get("business_id") != ctx.business_id:
         raise not_found("File not found.")
+    perm = ATTACH_READ_PERM.get(rec.get("entity_type"), "reports.view")
+    if not ctx.has(perm):
+        raise forbidden(f"Missing permission: {perm}")
     path = Path(settings.upload_dir) / str(ctx.business_id) / rec["stored_name"]
     if not path.exists():
         raise not_found("File content is missing.")

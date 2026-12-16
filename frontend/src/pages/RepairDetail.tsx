@@ -24,7 +24,7 @@ export default function RepairDetail() {
     api.get("/master-data/repair-statuses?include_inactive=true").then((r) => setStatuses(r.items)).catch(() => {});
     api.get("/businesses/current/members").then((r) => setMembers(r.items.filter((m: any) => m.status === "active"))).catch(() => {});
     api.get("/services?page_size=200").then((r) => setServices(r.items)).catch(() => {});
-    api.get("/inventory").then((r) => setProducts(r.items)).catch(() => {});
+    api.get("/products?page_size=200").then((r) => setProducts(r.items)).catch(() => {});
   }, [id]);
 
   if (err) return <Err e={err} />;
@@ -136,7 +136,7 @@ export default function RepairDetail() {
         </div>
         {o.attachments.map((a: any) => (
           <div key={a.id} className="flex mt">
-            <a href={`/api/v1/files/${a.id}`} target="_blank" rel="noreferrer">📎 {a.original_name}</a>
+            <a href="#" onClick={(e) => { e.preventDefault(); api.download(`/files/${a.id}`, a.original_name); }}>📎 {a.original_name}</a>
             <span className="muted">({Math.round(a.size / 1024)} KB)</span>
           </div>))}
       </div>

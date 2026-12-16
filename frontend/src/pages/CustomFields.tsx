@@ -101,7 +101,20 @@ function FieldModal({ f, onClose, onSaved }: any) {
           validation: Object.keys(validation).length ? validation : null,
         };
         try {
-          if (isEdit) await api.put(`/custom-fields/${f.id}`, body);
+          if (isEdit) {
+            await api.put(`/custom-fields/${f.id}`, body);
+            // reconcile select options: deactivate removed, add new
+            if (v.field_type === "select") {
+              const wanted = v.optionsText.split("\n").map((s: string) => s.trim()).filter(Boolean);
+              const existing = f.options || [];
+              for (const o of existing)
+                if (o.is_active && !wanted.includes(o.label))
+                  await api.post(`/custom-fields/${f.id}/options/${o.id}/deactivate`);
+              for (const [i, label] of wanted.entries())
+                if (!existing.some((o: any) => o.label === label))
+                  await api.post(`/custom-fields/${f.id}/options`, { label, sort_order: i });
+            }
+          }
           else await api.post("/custom-fields", {
             ...body, entity_type: v.entity_type, field_key: v.field_key,
             options: v.field_type === "select"

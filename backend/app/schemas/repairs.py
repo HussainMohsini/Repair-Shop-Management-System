@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 
 from pydantic import BaseModel, Field
@@ -17,7 +18,7 @@ class RepairOrderIn(BaseModel):
     accessories: str | None = Field(default=None, max_length=1000)
     intake_notes: str | None = Field(default=None, max_length=2000)
 
-    expected_completion: str | None = None  # ISO date
+    expected_completion: date | None = None
     estimated_cost: Decimal | None = Field(default=None, ge=0)
     estimate_currency: str | None = Field(default=None, min_length=3, max_length=3)
     assigned_to: int | None = None  # member_id
@@ -34,7 +35,7 @@ class RepairOrderUpdateIn(BaseModel):
     work_performed: str | None = Field(default=None, max_length=4000)
     testing_result: str | None = Field(default=None, max_length=2000)
     warranty_note: str | None = Field(default=None, max_length=1000)
-    expected_completion: str | None = None
+    expected_completion: date | None = None
     estimated_cost: Decimal | None = Field(default=None, ge=0)
     estimate_currency: str | None = Field(default=None, min_length=3, max_length=3)
     estimate_approved: bool | None = None

@@ -16,7 +16,9 @@ export default function BusinessSelect() {
 
   if (!user) return <Spinner />;
 
-  async function pick(id: number) { await selectBusiness(id); nav("/"); }
+  async function pick(id: number, roleId: number | null = null) {
+    await selectBusiness(id, roleId); nav("/");
+  }
   async function create(e: React.FormEvent) {
     e.preventDefault(); setBusy(true); setErr(null);
     try {
@@ -32,11 +34,23 @@ export default function BusinessSelect() {
         <h1>{t("selectBusiness")}</h1>
         {memberships.length === 0 && <p className="muted">{t("empty")}</p>}
         {memberships.map((m) => (
-          <div key={m.business_id} className="flex card" style={{ marginBottom: 8, padding: 12 }}>
-            <b style={{ flex: 1 }}>{m.business_name}</b>
-            <span className="badge gray">{m.status}</span>
-            {m.is_owner && <span className="badge blue">{t("owner")}</span>}
-            {m.status === "active" && <button className="btn primary sm" onClick={() => pick(m.business_id)}>{t("confirm")}</button>}
+          <div key={m.business_id} className="card" style={{ marginBottom: 8, padding: 12 }}>
+            <div className="flex">
+              <b style={{ flex: 1 }}>{m.business_name}</b>
+              <span className="badge gray">{m.status}</span>
+              {m.is_owner && <span className="badge blue">{t("owner")}</span>}
+              {m.custom_access && <span className="badge purple">{t("customAccess")}</span>}
+            </div>
+            {m.status === "active" && (
+              <div className="flex" style={{ marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
+                <span className="muted" style={{ fontSize: 12 }}>{t("signInAs")}</span>
+                {m.roles.length > 0 ? m.roles.map((r) => (
+                  <button key={r.id} className="btn primary sm" onClick={() => pick(m.business_id, r.id)}>{r.name}</button>
+                )) : (
+                  <button className="btn primary sm" onClick={() => pick(m.business_id)}>{t("confirm")}</button>
+                )}
+              </div>
+            )}
           </div>
         ))}
         <hr style={{ margin: "18px 0", border: "none", borderTop: "1px solid var(--border)" }} />

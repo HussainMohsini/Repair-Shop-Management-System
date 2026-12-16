@@ -86,7 +86,11 @@ def seed_default_roles(business_id: int) -> dict[str, int]:
 
 
 def member_permissions(member_id: int) -> set[str]:
-    """Union of permissions across the member's roles (SRS 8.3)."""
+    """Effective permissions: a custom per-user set replaces the union of the
+    member's roles; otherwise permissions come from roles (SRS 8.3)."""
+    member = store.get("business_users", member_id)
+    if member and member.get("custom_permissions") is not None:
+        return set(member["custom_permissions"])
     perms: set[str] = set()
     for ur in store.find("user_roles", member_id=member_id):
         role = store.get("roles", ur["role_id"])

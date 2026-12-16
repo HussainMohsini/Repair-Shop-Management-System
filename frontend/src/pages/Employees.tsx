@@ -15,6 +15,7 @@ export default function Employees() {
   const [invite, setInvite] = useState(false);
   const [roleModal, setRoleModal] = useState<any | null>(null);
   const [assignModal, setAssignModal] = useState<any | null>(null);
+  const [accessModal, setAccessModal] = useState<any | null>(null);
 
   const load = () => {
     api.get("/businesses/current/members").then((r) => { setMembers(r.items); setLoading(false); }).catch((e) => { setErr(e); setLoading(false); });
@@ -42,15 +43,20 @@ export default function Employees() {
                 <tr key={m.id}>
                   <td><b>{m.user_name}</b>{m.is_owner && <span className="badge blue" style={{ marginInlineStart: 6 }}>{t("owner")}</span>}</td>
                   <td>{m.user_email}</td>
-                  <td>{m.roles.map((r: any) => r.name).join(", ") || "—"}</td>
+                  <td>{m.roles.map((r: any) => r.name).join(", ") || "—"}
+                    {m.custom_permissions && <span className="badge purple" style={{ marginInlineStart: 6 }}>{t("customAccess")}</span>}</td>
                   <td><span className={`badge ${m.status === "active" ? "green" : "red"}`}>{m.status}</span></td>
                   <td>{can("employees.manage") && <>
                     <button className="btn sm" onClick={() => setAssignModal(m)}>{t("roles")}</button>
+                    {!m.is_owner && <button className="btn sm" onClick={() => setAccessModal(m)}>{t("access")}</button>}
                     {m.status === "active" && <button className="btn sm danger" onClick={async () => {
                       try { await api.post(`/businesses/current/members/${m.id}/deactivate`); load(); }
                       catch (e) { alert((e as any).message); }
                     }}>{t("deactivate")}</button>}
-                    {m.status === "suspended" && <button className="btn sm" onClick={async () => { await api.put(`/businesses/current/members/${m.id}`, { status: "active" }); load(); }}>{t("activate")}</button>}
+                    {m.status !== "active" && <button className="btn sm" onClick={async () => {
+                      try { await api.put(`/businesses/current/members/${m.id}`, { status: "active" }); load(); }
+                      catch (e) { alert((e as any).message); }
+                    }}>{t("activate")}</button>}
                   </>}</td>
                 </tr>))}
               </tbody></table>)}
@@ -75,6 +81,7 @@ export default function Employees() {
       {invite && <InviteModal roles={roles} onClose={() => setInvite(false)} onSaved={() => { setInvite(false); load(); }} />}
       {roleModal && <RoleModal role={roleModal} catalog={catalog} onClose={() => setRoleModal(null)} onSaved={() => { setRoleModal(null); load(); }} />}
       {assignModal && <AssignRolesModal member={assignModal} roles={roles} onClose={() => setAssignModal(null)} onSaved={() => { setAssignModal(null); load(); }} />}
+      {accessModal && <AccessModal member={accessModal} catalog={catalog} onClose={() => setAccessModal(null)} onSaved={() => { setAccessModal(null); load(); }} />}
     </div>
   );
 }
@@ -89,6 +96,7 @@ function InviteModal({ roles, onClose, onSaved }: any) {
       <Field label={t("email")} required><input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required /></Field>
       <Field label={t("fullName")}><input value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} /></Field>
       <Field label={`${t("temporaryPassword")} (if new account)`}><input value={f.temporary_password} onChange={(e) => setF({ ...f, temporary_password: e.target.value })} minLength={8} /></Field>
+      <div className="full"><p className="muted" style={{ fontSize: 12, margin: 0 }}>{t("tempPwHint")}</p></div>
       <Field label={t("roles")}>
         <div className="chips">{roles.map((r: any) => (
           <button type="button" key={r.id} className={`chip ${f.role_ids.includes(r.id) ? "on" : ""}`}
@@ -130,6 +138,43 @@ function RoleModal({ role, catalog, onClose, onSaved }: any) {
         try {
           if (isEdit) await api.put(`/roles/${role.id}`, { name, permissions: [...perms] });
           else await api.post("/roles", { name, permissions: [...perms] });
+          onSaved();
+        } catch (e) { setErr(e); }
+      }}>{t("save")}</button>
+      <button className="btn" onClick={onClose}>{t("cancel")}</button>
+    </div>
+  </Modal>;
+}
+
+function AccessModal({ member, catalog: initialCatalog, onClose, onSaved }: any) {
+  const t = useT();
+  const [catalog, setCatalog] = useState<any>(initialCatalog);
+  const [custom, setCustom] = useState(member.custom_permissions !== null && member.custom_permissions !== undefined);
+  const [perms, setPerms] = useState<Set<string>>(new Set(member.custom_permissions ?? member.permissions ?? []));
+  const [err, setErr] = useState<any>(null);
+  useEffect(() => { if (!catalog) api.get("/permissions").then(setCatalog).catch(setErr); }, []);
+  const toggle = (p: string) => setPerms(new Set(perms.has(p) ? [...perms].filter((x) => x !== p) : [...perms, p]));
+  return <Modal title={`${member.user_name} — ${t("access")}`} onClose={onClose} lg>
+    {err && <Err e={err} />}
+    <div className="chips mb">
+      <button type="button" className={`chip ${!custom ? "on" : ""}`} onClick={() => setCustom(false)}>{t("useRolePerms")}</button>
+      <button type="button" className={`chip ${custom ? "on" : ""}`} onClick={() => setCustom(true)}>{t("customAccess")}</button>
+    </div>
+    {custom && <>
+      <p className="muted" style={{ fontSize: 12.5 }}>{t("customAccessDesc")}</p>
+      {!catalog ? <p className="muted">…</p> :
+        (catalog.groups ? Object.entries(catalog.groups) : []).map(([g, ps]: any) => (
+          <div key={g} className="mb">
+            <b style={{ fontSize: 12.5 }}>{g}</b>
+            <div className="chips mt">{ps.map((p: string) => (
+              <button type="button" key={p} className={`chip ${perms.has(p) ? "on" : ""}`} onClick={() => toggle(p)}>{p}</button>))}
+            </div>
+          </div>))}
+    </>}
+    <div className="form-actions">
+      <button className="btn primary" onClick={async () => {
+        try {
+          await api.put(`/businesses/current/members/${member.id}`, { custom_permissions: custom ? [...perms] : null });
           onSaved();
         } catch (e) { setErr(e); }
       }}>{t("save")}</button>

@@ -45,7 +45,7 @@ export default function RepairNew() {
     else body.new_customer = { name: f.nc_name, phone: f.nc_phone, email: f.nc_email || null };
     if (devMode === "existing") body.device_id = Number(f.device_id);
     else body.new_device = {
-      customer_id: 0, category_id: f.nd_category_id, brand_id: f.nd_brand_id,
+      customer_id: null, category_id: f.nd_category_id, brand_id: f.nd_brand_id,
       model_id: f.nd_model_id, serial_number: f.nd_serial || null,
       imei: f.nd_imei || null, color: f.nd_color || null,
     };

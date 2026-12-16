@@ -12,7 +12,8 @@ _hits: dict[str, list[float]] = {}
 
 
 def rate_limit(key: str, attempts: int | None = None, window: int | None = None) -> None:
-    attempts = attempts or settings.rate_limit_attempts
+    if attempts is None:
+        attempts = settings.rate_limit_attempts
     window = window or settings.rate_limit_window
     now = time.time()
     with _lock:

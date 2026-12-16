@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, qs } from "../api";
 import { useAuth } from "../auth";
 import { useT } from "../i18n";
-import { Empty, Spinner } from "../components/ui";
+import { Empty, Err, Spinner } from "../components/ui";
 
 function CurrTable({ data, title }: { data: Record<string, string>; title: string }) {
   const entries = Object.entries(data || {});
@@ -17,22 +17,26 @@ function CurrTable({ data, title }: { data: Record<string, string>; title: strin
 
 export default function Reports() {
   const t = useT(); const { can } = useAuth();
-  const [tab, setTab] = useState("financial");
-  const [range, setRange] = useState({ from: "", to: "" });
-  const [d, setD] = useState<any>(null); const [loading, setLoading] = useState(false);
-
-  const q = qs({ date_from: range.from || undefined, date_to: range.to || undefined });
-  useEffect(() => {
-    setLoading(true); setD(null);
-    api.get(`/reports/${tab}` + q).then(setD).catch(() => {}).finally(() => setLoading(false));
-  }, [tab, range]);
-
   const tabs = [
     { k: "financial", l: t("financialReport"), perm: "reports.financial" },
     { k: "repairs", l: t("repairsReport"), perm: "reports.operational" },
     { k: "inventory", l: t("inventoryReport"), perm: "reports.view" },
     { k: "customers", l: t("customersReport"), perm: "reports.view" },
   ].filter((x) => can(x.perm));
+  const [tab, setTab] = useState("");
+  const [range, setRange] = useState({ from: "", to: "" });
+  const [d, setD] = useState<any>(null); const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<any>(null);
+
+  // default to the first report the user is allowed to see
+  useEffect(() => { if (!tab && tabs.length) setTab(tabs[0].k); }, [tabs.length]);
+
+  const q = qs({ date_from: range.from || undefined, date_to: range.to || undefined });
+  useEffect(() => {
+    if (!tab) return;
+    setLoading(true); setD(null); setErr(null);
+    api.get(`/reports/${tab}` + q).then(setD).catch(setErr).finally(() => setLoading(false));
+  }, [tab, range]);
 
   return (
     <div>
@@ -44,7 +48,8 @@ export default function Reports() {
       <div className="chips mb">
         {tabs.map((x) => <button key={x.k} className={`chip ${tab === x.k ? "on" : ""}`} onClick={() => setTab(x.k)}>{x.l}</button>)}
       </div>
-      {loading || !d ? <Spinner /> : (
+      {err && <Err e={err} />}
+      {!err && (loading || !d) ? <Spinner /> : !err && (
         <div>
           {tab === "financial" && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 16 }}>

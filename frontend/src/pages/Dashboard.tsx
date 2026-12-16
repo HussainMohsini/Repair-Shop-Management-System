@@ -4,6 +4,7 @@ import { api, qs } from "../api";
 import { useT } from "../i18n";
 import { useAuth } from "../auth";
 import { Spinner, Err, StatusBadge } from "../components/ui";
+import heroPhones from "../assets/hero-phones.png";
 
 function MoneyMap({ m }: { m: Record<string, string> }) {
   const entries = Object.entries(m || {});
@@ -78,7 +79,7 @@ export default function Dashboard() {
   return (
     <div>
       <div className="hero">
-        <div className="art"><span className="tag">Repair Today…<br />Connect Tomorrow…</span><span className="ph">📱</span></div>
+        <div className="art"><img src={heroPhones} alt="" /></div>
         <h1>{t("welcomeBack")}, <span className="hi">{first}!</span> 🚀</h1>
         <p>{t("welcomeSub")}</p>
         <div className="meta">

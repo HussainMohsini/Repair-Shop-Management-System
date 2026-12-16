@@ -79,6 +79,12 @@ def rotate_refresh_token(refresh_token: str) -> dict | None:
     return None
 
 
+def revoke_access_token(token: str) -> None:
+    for row in store.table("access_tokens").values():
+        if hmac.compare_digest(row["token"], token):
+            store.delete("access_tokens", row["id"])
+
+
 def revoke_refresh_token(refresh_token: str) -> None:
     th = _hash_token(refresh_token)
     for row in store.table("refresh_tokens").values():

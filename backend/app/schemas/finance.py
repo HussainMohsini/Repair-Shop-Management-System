@@ -1,3 +1,4 @@
+from datetime import date, datetime
 from decimal import Decimal
 
 from pydantic import BaseModel, Field
@@ -17,15 +18,15 @@ class InvoiceIn(BaseModel):
     customer_id: int
     repair_order_id: int | None = None
     currency: str = Field(default="AFN", min_length=3, max_length=3)
-    issue_date: str | None = None
-    due_date: str | None = None
+    issue_date: date | None = None
+    due_date: date | None = None
     items: list[InvoiceItemIn] = Field(min_length=1)
     discount: Decimal = Field(default=Decimal("0"), ge=0)  # invoice-level
     notes: str | None = Field(default=None, max_length=2000)
 
 
 class InvoiceUpdateIn(BaseModel):
-    due_date: str | None = None
+    due_date: date | None = None
     items: list[InvoiceItemIn] | None = Field(default=None, min_length=1)
     discount: Decimal | None = Field(default=None, ge=0)
     notes: str | None = Field(default=None, max_length=2000)
@@ -37,7 +38,7 @@ class PaymentIn(BaseModel):
     currency: str = Field(min_length=3, max_length=3)
     payment_method_id: int | None = None
     reference: str | None = Field(default=None, max_length=120)
-    paid_at: str | None = None
+    paid_at: datetime | None = None
     notes: str | None = Field(default=None, max_length=1000)
     idempotency_key: str | None = Field(default=None, max_length=80)
 
@@ -47,7 +48,7 @@ class ExpenseIn(BaseModel):
     description: str = Field(min_length=1, max_length=1000)
     amount: Decimal = Field(gt=0)
     currency: str = Field(min_length=3, max_length=3)
-    expense_date: str | None = None
+    expense_date: date | None = None
     payee: str | None = Field(default=None, max_length=200)
     supplier_id: int | None = None
     payment_method_id: int | None = None
@@ -59,7 +60,7 @@ class ExpenseUpdateIn(BaseModel):
     description: str | None = Field(default=None, min_length=1, max_length=1000)
     amount: Decimal | None = Field(default=None, gt=0)
     currency: str | None = Field(default=None, min_length=3, max_length=3)
-    expense_date: str | None = None
+    expense_date: date | None = None
     payee: str | None = Field(default=None, max_length=200)
     supplier_id: int | None = None
     payment_method_id: int | None = None

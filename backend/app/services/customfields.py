@@ -6,6 +6,7 @@ options must belong to the correct field definition in the same business.
 """
 from __future__ import annotations
 
+import math
 import re
 from datetime import date
 
@@ -54,6 +55,7 @@ def validate_and_store(business_id: int, entity_type: str, entity_id: int,
     defs = {d["field_key"]: d
             for d in active_definitions(business_id, entity_type)}
     errors = []
+    normalized: list[tuple[int, object]] = []
 
     for key, value in (submitted or {}).items():
         d = defs.get(key)
@@ -88,6 +90,10 @@ def validate_and_store(business_id: int, entity_type: str, entity_id: int,
                 errors.append({"field": f"custom_fields.{key}",
                                "message": "Must be a number."})
                 continue
+            if not math.isfinite(n):
+                errors.append({"field": f"custom_fields.{key}",
+                               "message": "Must be a finite number."})
+                continue
             if "min" in val_cfg and n < val_cfg["min"]:
                 errors.append({"field": f"custom_fields.{key}",
                                "message": f"Minimum is {val_cfg['min']}."})
@@ -120,7 +126,7 @@ def validate_and_store(business_id: int, entity_type: str, entity_id: int,
                                "message": "Invalid option for this field."})
                 continue
             value = oid
-        _upsert_value(business_id, entity_type, entity_id, d["id"], value)
+        normalized.append((d["id"], value))
 
     # required fields missing entirely
     for d in defs.values():
@@ -134,6 +140,9 @@ def validate_and_store(business_id: int, entity_type: str, entity_id: int,
                                "message": "This field is required."})
     if errors:
         _err(errors)
+    # All-or-nothing: nothing is persisted unless every field is valid.
+    for field_id, value in normalized:
+        _upsert_value(business_id, entity_type, entity_id, field_id, value)
 
 
 def _upsert_value(business_id: int, entity_type: str, entity_id: int,

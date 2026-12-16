@@ -16,11 +16,26 @@ class Page(BaseModel):
 
 def paginate(rows: list[dict], page: int, page_size: int,
              sort_by: str | None, sort_order: str,
-             allowed_sorts: set[str]) -> dict:
+             allowed_sorts: set[str],
+             numeric_sorts: set[str] | None = None) -> dict:
     # Only allow-listed sort fields; never arbitrary input (SRS 23.3).
     if sort_by and sort_by in allowed_sorts:
-        rows = sorted(rows, key=lambda r: (r.get(sort_by) is None, r.get(sort_by)),
-                      reverse=(sort_order == "desc"))
+        numeric = numeric_sorts and sort_by in numeric_sorts
+        if numeric:
+            from decimal import Decimal, InvalidOperation
+            def key(r):
+                v = r.get(sort_by)
+                if v is None:
+                    return (1, Decimal(0))
+                try:
+                    return (0, Decimal(str(v)))
+                except InvalidOperation:
+                    return (0, Decimal(0))
+            rows = sorted(rows, key=key, reverse=(sort_order == "desc"))
+        else:
+            rows = sorted(
+                rows, key=lambda r: (r.get(sort_by) is None, r.get(sort_by)),
+                reverse=(sort_order == "desc"))
     total = len(rows)
     start = (page - 1) * page_size
     return {"items": rows[start:start + page_size], "total": total,

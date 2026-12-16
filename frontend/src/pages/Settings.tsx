@@ -5,7 +5,7 @@ import { useT } from "../i18n";
 import { Err, Field, Spinner } from "../components/ui";
 
 export default function Settings() {
-  const t = useT(); const { business, can, refreshBusiness } = useAuth();
+  const t = useT(); const { business, can, refreshBusiness, logout } = useAuth();
   const [b, setB] = useState<any>({});
   const [s, setS] = useState<any>({});
   const [msg, setMsg] = useState(""); const [err, setErr] = useState<any>(null);
@@ -62,7 +62,11 @@ export default function Settings() {
           <Field label={t("newPassword")}><input type="password" value={pw.new_password} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} minLength={8} /></Field>
         </div>
         <div className="form-actions"><button className="btn" onClick={async () => {
-          try { await api.post("/auth/change-password", pw); alert(t("saveSuccess") + " — please sign in again."); }
+          try {
+            await api.post("/auth/change-password", pw);
+            alert(t("saveSuccess") + " — please sign in again.");
+            await logout();
+          }
           catch (e) { alert((e as any).message); }
         }}>{t("changePassword")}</button></div>
       </div>

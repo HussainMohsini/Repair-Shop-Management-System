@@ -52,6 +52,9 @@ class MemberAddIn(BaseModel):
 class MemberUpdateIn(BaseModel):
     role_ids: list[int] | None = None
     status: str | None = Field(default=None, pattern="^(active|suspended)$")
+    # explicit per-user access set; when set it replaces role permissions.
+    # null clears the override (field presence distinguished via model_fields_set)
+    custom_permissions: list[str] | None = None
 
 
 class RoleIn(BaseModel):

@@ -28,7 +28,8 @@ def _guard_secrets(fields: dict) -> None:
                 [{"field": k, "message": "Do not record device secrets."}])
 
 
-def _validate_links(ctx: Ctx, data: dict) -> None:
+def _validate_links(ctx: Ctx, data: dict,
+                    exclude_id: int | None = None) -> None:
     if data.get("customer_id") is not None:
         get_owned(ctx, "customers", data["customer_id"], "Customer")
     for f, table in (("category_id", "device_categories"),
@@ -49,7 +50,8 @@ def _validate_links(ctx: Ctx, data: dict) -> None:
                         ("imei", "enforce_unique_imei")):
         val = data.get(field)
         if val and settings.get(flag):
-            if store.exists_unique("devices", ctx.business_id, field, val):
+            if store.exists_unique("devices", ctx.business_id, field, val,
+                                   exclude_id=exclude_id):
                 raise conflict(f"A device with this {field} already exists.")
 
 
@@ -88,11 +90,16 @@ def create_device(body: DeviceIn, ctx: Ctx = Depends(require("devices.create")))
     data = body.model_dump(exclude={"custom_fields"})
     _guard_secrets(data)
     _validate_links(ctx, data)
-    d = store.insert("devices", {
-        **data, "business_id": ctx.business_id, "is_archived": False,
-        "created_at": utcnow(), "created_by": ctx.user_id})
-    if body.custom_fields:
-        validate_and_store(ctx.business_id, "device", d["id"], body.custom_fields)
+
+    def tx():
+        d = store.insert("devices", {
+            **data, "business_id": ctx.business_id, "is_archived": False,
+            "created_at": utcnow(), "created_by": ctx.user_id})
+        if body.custom_fields:
+            validate_and_store(ctx.business_id, "device", d["id"],
+                               body.custom_fields)
+        return d
+    d = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "device.create", "devices", d["id"])
     return _view(ctx, d)
 
@@ -109,11 +116,19 @@ def update_device(device_id: int, body: DeviceUpdateIn,
     data = {k: v for k, v in body.model_dump().items()
             if v is not None and k != "custom_fields"}
     _guard_secrets(data)
-    _validate_links(ctx, {**d, **data})
-    d = store.update("devices", device_id, data)
-    if body.custom_fields is not None:
-        validate_and_store(ctx.business_id, "device", device_id,
-                           body.custom_fields)
+    merged = {**d, **data}
+    _validate_links(ctx, merged, exclude_id=device_id)
+    # keep the model→brand fix-up from the merged view
+    if merged.get("brand_id") != d.get("brand_id"):
+        data["brand_id"] = merged["brand_id"]
+
+    def tx():
+        out = store.update("devices", device_id, data)
+        if body.custom_fields is not None:
+            validate_and_store(ctx.business_id, "device", device_id,
+                               body.custom_fields)
+        return out
+    d = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "device.update", "devices", device_id)
     return _view(ctx, d)
 

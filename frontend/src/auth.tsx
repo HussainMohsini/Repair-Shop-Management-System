@@ -1,7 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, session } from "./api";
 
-export interface Membership { member_id: number; business_id: number; business_name: string; status: string; is_owner: boolean; }
+export interface Membership {
+  member_id: number; business_id: number; business_name: string; status: string;
+  is_owner: boolean; custom_access?: boolean; roles: { id: number; name: string }[];
+}
 export interface User { id: number; email: string; full_name: string; language?: string; }
 
 interface AuthCtx {
@@ -11,7 +14,7 @@ interface AuthCtx {
   login(e: string, p: string): Promise<void>;
   register(e: string, p: string, n: string): Promise<void>;
   logout(): Promise<void>;
-  selectBusiness(id: number): Promise<void>;
+  selectBusiness(id: number, roleId?: number | null): Promise<void>;
   refreshBusiness(): Promise<void>;
   can(perm: string): boolean;
 }
@@ -30,10 +33,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const r = await api.get("/auth/me");
       setUser(r.user); setMemberships(r.businesses);
-      if (session.businessId && r.businesses.some((m: Membership) => m.business_id === session.businessId && m.status === "active"))
+      const mem = r.businesses.find((m: Membership) => m.business_id === session.businessId && m.status === "active");
+      if (mem) {
+        // drop a stored role the member no longer holds
+        if (session.roleId && !mem.roles?.some((ro: { id: number }) => ro.id === session.roleId))
+          session.setRole(null);
         await loadBusiness();
-      else session.setBusiness(null);
-    } catch { session.clear(); }
+      } else session.setBusiness(null);
+    } catch { session.clear(); setUser(null); setBusiness(null); setPermissions(new Set()); }
     setLoading(false);
   }
 
@@ -49,9 +56,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async login(email, password) {
       const r = await api.post("/auth/login", { email, password });
       session.setTokens(r.access_token, r.refresh_token);
+      session.setRole(null);
       setUser(r.user); setMemberships(r.businesses);
       if (r.businesses.length === 1 && r.businesses[0].status === "active") {
         session.setBusiness(r.businesses[0].business_id); await loadBusiness();
+      } else {
+        // never leak a business id from a previous session
+        session.setBusiness(null); setBusiness(null); setPermissions(new Set());
       }
     },
     async register(email, password, full_name) {
@@ -62,10 +73,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async logout() {
       try { await api.post("/auth/logout", { refresh_token: localStorage.getItem("rms.rt") }); } catch {}
       session.clear(); setUser(null); setBusiness(null); setMemberships([]);
+      setPermissions(new Set());
       window.location.href = "/login";
     },
-    async selectBusiness(id) {
-      session.setBusiness(id); await loadBusiness();
+    async selectBusiness(id, roleId = null) {
+      session.setBusiness(id); session.setRole(roleId); await loadBusiness();
     },
     refreshBusiness: loadBusiness,
     can: (p) => permissions.has(p),

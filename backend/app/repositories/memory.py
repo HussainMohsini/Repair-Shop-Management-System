@@ -118,10 +118,19 @@ class Store:
 
     # ----------------------------------------------------------- transaction
     def transaction(self, fn: Callable[[], Any]) -> Any:
-        """Serialize a multi-step mutation. Real MySQL repo maps this onto
-        START TRANSACTION / COMMIT / ROLLBACK with row locking."""
+        """Serialize a multi-step mutation and roll back on failure.
+        Real MySQL repo maps this onto START TRANSACTION / COMMIT / ROLLBACK
+        with row locking; the mock snapshots state and restores it if the
+        callable raises, so partial writes can never persist."""
         with self.lock:
-            return fn()
+            snapshot = (deepcopy(self.tables), dict(self.counters),
+                        dict(self.idempotency))
+            try:
+                result = fn()
+            except Exception:
+                self.tables, self.counters, self.idempotency = snapshot
+                raise
+            return result
 
 
 store = Store()

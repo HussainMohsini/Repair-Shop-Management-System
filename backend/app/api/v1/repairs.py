@@ -17,6 +17,7 @@ from app.services.customfields import attach_values, validate_and_store
 from app.services.helpers import doc_number, get_owned, get_settings
 from app.services.inventory import add_movement, stock_of
 from app.services.notifications import notify_business
+from app.services.finance import line_total, q
 from app.services.repairs import change_status, enrich, status_by_code
 
 router = APIRouter(prefix="/repair-orders", tags=["repairs"])
@@ -102,6 +103,11 @@ def _list_view(ctx: Ctx, o: dict) -> dict:
         out["device_label"] = " ".join(x for x in [
             (brand or {}).get("label_en"), (model or {}).get("label_en"),
             d.get("color")] if x)
+    if o.get("assigned_to"):
+        m = store.get("business_users", o["assigned_to"])
+        u = store.get("users", m["user_id"]) if m else None
+        out["assignee"] = {"member_id": (m or {}).get("id"),
+                           "name": u["full_name"] if u else "?"}
     return out
 
 
@@ -134,7 +140,8 @@ def create_order(body: RepairOrderIn,
             "status_id": initial["id"],
             "assigned_to": body.assigned_to,
             "created_by_member": ctx.member["id"],
-            "expected_completion": body.expected_completion,
+            "expected_completion": (str(body.expected_completion)
+                                    if body.expected_completion else None),
             "estimated_cost": str(body.estimated_cost) if body.estimated_cost else None,
             "estimate_currency": body.estimate_currency,
             "estimate_approved": None,
@@ -151,11 +158,11 @@ def create_order(body: RepairOrderIn,
                 "repair_order_id": order["id"],
                 "member_id": body.assigned_to, "assigned_by": ctx.user_id,
                 "note": None, "created_at": utcnow()})
+        if body.custom_fields:
+            validate_and_store(ctx.business_id, "repair_order", order["id"],
+                               body.custom_fields)
         return order
     order = store.transaction(tx)
-    if body.custom_fields:
-        validate_and_store(ctx.business_id, "repair_order", order["id"],
-                           body.custom_fields)
     notify_business(ctx.business_id, "repair_created",
                     f"New repair order {order['order_number']}",
                     body.reported_problem[:200],
@@ -178,14 +185,19 @@ def update_order(order_id: int, body: RepairOrderUpdateIn,
     status = store.get("repair_statuses", order["status_id"])
     if (status or {}).get("code") in ("delivered", "cancelled"):
         raise bad_request("Delivered or cancelled orders cannot be edited.")
-    patch = {k: (str(v) if k == "estimated_cost" and v is not None else v)
+    patch = {k: (str(v) if k in ("estimated_cost", "expected_completion")
+                 and v is not None else v)
              for k, v in body.model_dump().items()
              if v is not None and k != "custom_fields"}
     patch["updated_at"] = utcnow()
-    order = store.update("repair_orders", order_id, patch)
-    if body.custom_fields is not None:
-        validate_and_store(ctx.business_id, "repair_order", order_id,
-                           body.custom_fields)
+
+    def tx():
+        out = store.update("repair_orders", order_id, patch)
+        if body.custom_fields is not None:
+            validate_and_store(ctx.business_id, "repair_order", order_id,
+                               body.custom_fields)
+        return out
+    order = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "repair.update", "repair_orders",
           order_id, patch)
     return enrich(ctx, order)
@@ -258,13 +270,18 @@ def add_service(order_id: int, body: RepairServiceIn,
     unit = Decimal(str(body.unit_price))
     disc = Decimal(str(body.discount))
     tax_pct = Decimal(str(body.tax_percent))
-    net = qty * unit - disc
+    if disc > qty * unit:
+        raise unprocessable("Discount cannot exceed the line gross.",
+                            [{"field": "discount",
+                              "message": f"Maximum is {q(qty * unit)}."}])
+    lt = line_total({"quantity": qty, "unit_price": unit, "discount": disc,
+                     "tax_percent": tax_pct})
     line = store.insert("repair_order_services", {
         "business_id": ctx.business_id, "repair_order_id": order_id,
         "service_id": body.service_id, "description": description,
         "quantity": str(qty), "unit_price": str(unit), "discount": str(disc),
         "tax_percent": str(tax_pct),
-        "line_total": str(net + net * tax_pct / 100),
+        "line_total": str(lt["line_total"]),
         "created_by": ctx.user_id, "created_at": utcnow()})
     audit(ctx.user_id, ctx.business_id, "repair.service_add",
           "repair_orders", order_id, {"description": description})
@@ -291,10 +308,6 @@ def add_part(order_id: int, body: RepairPartIn,
     if (status or {}).get("code") in ("delivered", "cancelled"):
         raise bad_request("Cannot add parts to a delivered/cancelled order.")
     idem = body.idempotency_key
-    if idem:
-        existing = store.idem_get(ctx.business_id, "repair_part", idem)
-        if existing:
-            return existing  # idempotent replay — no double consumption
     product = get_owned(ctx, "products", body.product_id, "Product")
     if not product.get("is_active", True):
         raise bad_request("Product is inactive.")
@@ -302,6 +315,11 @@ def add_part(order_id: int, body: RepairPartIn,
         else Decimal(str(product.get("selling_price", 0)))
 
     def tx():
+        # idempotency check inside the lock — no double consumption race
+        if idem:
+            existing = store.idem_get(ctx.business_id, "repair_part", idem)
+            if existing:
+                return existing
         movement = add_movement(ctx, body.product_id, -body.quantity,
                                 "repair_consumption",
                                 ref_type="repair_order", ref_id=order_id,
@@ -314,10 +332,10 @@ def add_part(order_id: int, body: RepairPartIn,
             "line_total": str(Decimal(str(unit_price)) * body.quantity),
             "movement_id": movement["id"],
             "created_by": ctx.user_id, "created_at": utcnow()})
+        if idem:
+            store.idem_put(ctx.business_id, "repair_part", idem, line)
         return line
     line = store.transaction(tx)
-    if idem:
-        store.idem_put(ctx.business_id, "repair_part", idem, line)
     audit(ctx.user_id, ctx.business_id, "repair.part_add", "repair_orders",
           order_id, {"product_id": body.product_id, "qty": body.quantity})
     return line
@@ -351,6 +369,9 @@ def deliver(order_id: int, body: DeliverIn,
     if (status or {}).get("code") != "completed":
         raise unprocessable("Only a completed repair order can be delivered.")
     delivered = status_by_code(ctx.business_id, "delivered")
+    if not delivered:
+        raise bad_request("No 'delivered' status is configured for this "
+                          "business.")
     order = change_status(ctx, order_id, delivered["id"],
                           body.note or f"Delivered to {body.delivered_to or 'customer'}")
     audit(ctx.user_id, ctx.business_id, "repair.deliver", "repair_orders",
@@ -367,16 +388,18 @@ def cancel(order_id: int, body: NoteIn,
     if (status or {}).get("code") == "delivered":
         raise bad_request("A delivered order cannot be cancelled.")
     cancelled = status_by_code(ctx.business_id, "cancelled")
+    if not cancelled:
+        raise bad_request("No 'cancelled' status is configured for this "
+                          "business.")
     from app.services.inventory import reverse_movement
 
     def tx():
         for line in store.find("repair_order_parts", repair_order_id=order_id):
             if line.get("movement_id"):
-                try:
-                    reverse_movement(ctx, line["movement_id"],
-                                     f"Order cancelled: {body.note}")
-                except Exception:
-                    pass
+                # any failure aborts the whole cancel — stock is never left
+                # half-returned (transaction rolls back)
+                reverse_movement(ctx, line["movement_id"],
+                                 f"Order cancelled: {body.note}")
         return change_status(ctx, order_id, cancelled["id"], body.note)
     order = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "repair.cancel", "repair_orders",

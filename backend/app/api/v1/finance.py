@@ -88,21 +88,26 @@ def _detail(ctx: Ctx, inv: dict) -> dict:
 def create_invoice(body: InvoiceIn,
                    ctx: Ctx = Depends(require("invoices.create"))):
     t = _build_invoice_rows(ctx, body)
-    inv = store.insert("invoices", {
-        "business_id": ctx.business_id,
-        "invoice_number": doc_number(ctx, "invoice"),
-        "customer_id": body.customer_id,
-        "repair_order_id": body.repair_order_id,
-        "currency": body.currency.upper(), "status": "draft",
-        "issue_date": body.issue_date, "due_date": body.due_date,
-        "subtotal": str(t["subtotal"]),
-        "invoice_discount": str(t["invoice_discount"]),
-        "tax_total": str(t["tax_total"]), "grand_total": str(t["grand_total"]),
-        "notes": body.notes, "created_by": ctx.user_id,
-        "created_at": utcnow()})
-    for it in t["items"]:
-        store.insert("invoice_items", {"business_id": ctx.business_id,
-                                       "invoice_id": inv["id"], **it})
+
+    def tx():
+        inv = store.insert("invoices", {
+            "business_id": ctx.business_id,
+            "invoice_number": doc_number(ctx, "invoice"),
+            "customer_id": body.customer_id,
+            "repair_order_id": body.repair_order_id,
+            "currency": body.currency.upper(), "status": "draft",
+            "issue_date": str(body.issue_date) if body.issue_date else None,
+            "due_date": str(body.due_date) if body.due_date else None,
+            "subtotal": str(t["subtotal"]),
+            "invoice_discount": str(t["invoice_discount"]),
+            "tax_total": str(t["tax_total"]), "grand_total": str(t["grand_total"]),
+            "notes": body.notes, "created_by": ctx.user_id,
+            "created_at": utcnow()})
+        for it in t["items"]:
+            store.insert("invoice_items", {"business_id": ctx.business_id,
+                                           "invoice_id": inv["id"], **it})
+        return inv
+    inv = store.transaction(tx)
     audit(ctx.user_id, ctx.business_id, "invoice.create", "invoices", inv["id"],
           {"invoice_number": inv["invoice_number"]})
     return _detail(ctx, inv)
@@ -138,16 +143,28 @@ def update_invoice(iid: int, body: InvoiceUpdateIn,
                          if body.discount is not None
                          else Decimal(inv["invoice_discount"]))
         t = _build_invoice_rows(ctx, fake)
-        if body.items is not None:
-            for r in store.find("invoice_items", invoice_id=iid):
-                store.delete("invoice_items", r["id"])
-            for it in t["items"]:
-                store.insert("invoice_items", {"business_id": ctx.business_id,
-                                               "invoice_id": iid, **it})
-        patch.update({"subtotal": str(t["subtotal"]),
+
+        def tx():
+            if body.items is not None:
+                for r in store.find("invoice_items", invoice_id=iid):
+                    store.delete("invoice_items", r["id"])
+                for it in t["items"]:
+                    store.insert("invoice_items",
+                                 {"business_id": ctx.business_id,
+                                  "invoice_id": iid, **it})
+            p = dict(patch)
+            p.update({"subtotal": str(t["subtotal"]),
                       "invoice_discount": str(t["invoice_discount"]),
                       "tax_total": str(t["tax_total"]),
                       "grand_total": str(t["grand_total"])})
+            if "currency" in p and p["currency"]:
+                p["currency"] = str(p["currency"]).upper()
+            return store.update("invoices", iid, p)
+        inv = store.transaction(tx)
+        audit(ctx.user_id, ctx.business_id, "invoice.update", "invoices", iid)
+        return _detail(ctx, inv)
+    if "currency" in patch and patch["currency"]:
+        patch["currency"] = str(patch["currency"]).upper()
     inv = store.update("invoices", iid, patch)
     audit(ctx.user_id, ctx.business_id, "invoice.update", "invoices", iid)
     return _detail(ctx, inv)
@@ -228,10 +245,6 @@ def list_payments(params: ListParams = Depends(), invoice_id: int | None = None,
 def create_payment(body: PaymentIn,
                    ctx: Ctx = Depends(require("payments.create"))):
     idem = body.idempotency_key
-    if idem:
-        existing = store.idem_get(ctx.business_id, "payment", idem)
-        if existing:
-            return existing
     inv = get_owned(ctx, "invoices", body.invoice_id, "Invoice")
     if inv["status"] != "issued":
         raise bad_request("Payments can only be recorded against issued invoices.")
@@ -244,24 +257,31 @@ def create_payment(body: PaymentIn,
     if body.payment_method_id:
         get_owned(ctx, "payment_methods", body.payment_method_id,
                   "Payment method")
-    balance = invoice_balance(ctx.business_id, inv)
-    if Decimal(str(body.amount)) > balance:
-        raise unprocessable(
-            f"Payment exceeds the remaining balance of {balance} "
-            f"{inv['currency']}. Overpayments are rejected (SRS 18).",
-            [{"field": "amount",
-              "message": f"Maximum allowed is {balance}."}])
 
     def tx():
+        # idempotency + balance checks inside the lock — no double-post race
+        if idem:
+            existing = store.idem_get(ctx.business_id, "payment", idem)
+            if existing:
+                return existing
+        balance = invoice_balance(ctx.business_id, inv)
+        if Decimal(str(body.amount)) > balance:
+            raise unprocessable(
+                f"Payment exceeds the remaining balance of {balance} "
+                f"{inv['currency']}. Overpayments are rejected (SRS 18).",
+                [{"field": "amount",
+                  "message": f"Maximum allowed is {balance}."}])
         p = store.insert("payments", {
             "business_id": ctx.business_id, "invoice_id": body.invoice_id,
             "customer_id": inv["customer_id"],
             "amount": str(body.amount), "currency": body.currency.upper(),
             "payment_method_id": body.payment_method_id,
             "reference": body.reference, "notes": body.notes,
-            "paid_at": body.paid_at or utcnow(),
+            "paid_at": (body.paid_at.isoformat() if body.paid_at else utcnow()),
             "status": "posted", "received_by": ctx.user_id,
             "idempotency_key": idem, "created_at": utcnow()})
+        if idem:
+            store.idem_put(ctx.business_id, "payment", idem, p)
         return p
     p = store.transaction(tx)
     notify_business(ctx.business_id, "payment_received",
@@ -270,8 +290,6 @@ def create_payment(body: PaymentIn,
                     "invoice", inv["id"])
     audit(ctx.user_id, ctx.business_id, "payment.create", "payments", p["id"],
           {"invoice": inv["invoice_number"], "amount": str(body.amount)})
-    if idem:
-        store.idem_put(ctx.business_id, "payment", idem, p)
     return p
 
 
@@ -309,7 +327,8 @@ def list_expenses(params: ListParams = Depends(),
     page = paginate(rows, params.page, params.page_size,
                     params.sort_by or "expense_date",
                     params.sort_order or "desc",
-                    {"id", "expense_date", "amount"})
+                    {"id", "expense_date", "amount"},
+                    numeric_sorts={"amount"})
     for e in page["items"]:
         e["category"] = store.get("expense_categories",
                                   e.get("category_id") or -1)
@@ -323,11 +342,15 @@ def create_expense(body: ExpenseIn,
         get_owned(ctx, "expense_categories", body.category_id, "Category")
     if body.supplier_id:
         get_owned(ctx, "suppliers", body.supplier_id, "Supplier")
+    if body.payment_method_id:
+        get_owned(ctx, "payment_methods", body.payment_method_id,
+                  "Payment method")
     e = store.insert("expenses", {
-        **{k: (str(v) if k == "amount" else v)
+        **{k: (str(v) if k in ("amount", "expense_date") else v)
            for k, v in body.model_dump().items()},
         "currency": body.currency.upper(), "business_id": ctx.business_id,
-        "expense_date": body.expense_date or utcnow()[:10],
+        "expense_date": (str(body.expense_date)
+                         if body.expense_date else utcnow()[:10]),
         "status": "posted", "created_by": ctx.user_id,
         "created_at": utcnow()})
     audit(ctx.user_id, ctx.business_id, "expense.create", "expenses", e["id"],
@@ -341,10 +364,18 @@ def update_expense(eid: int, body: ExpenseUpdateIn,
     e = get_owned(ctx, "expenses", eid, "Expense")
     if e["status"] != "posted":
         raise bad_request("Reversed expenses cannot be edited.")
-    patch = {k: (str(v) if k == "amount" and v is not None else v)
+    patch = {k: (str(v) if k in ("amount", "expense_date") and v is not None
+                 else v)
              for k, v in body.model_dump().items() if v is not None}
     if patch.get("category_id"):
         get_owned(ctx, "expense_categories", patch["category_id"], "Category")
+    if patch.get("supplier_id"):
+        get_owned(ctx, "suppliers", patch["supplier_id"], "Supplier")
+    if patch.get("payment_method_id"):
+        get_owned(ctx, "payment_methods", patch["payment_method_id"],
+                  "Payment method")
+    if "currency" in patch and patch["currency"]:
+        patch["currency"] = patch["currency"].upper()
     e = store.update("expenses", eid, patch)
     audit(ctx.user_id, ctx.business_id, "expense.update", "expenses", eid)
     return e

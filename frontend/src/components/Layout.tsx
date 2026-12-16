@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { api } from "../api";
+import { api, session } from "../api";
 import { useAuth } from "../auth";
 import { useI18n, type TKey } from "../i18n";
 
@@ -14,7 +14,7 @@ function I({ d, extra }: { d: string; extra?: string }) {
 }
 const icon = (d: string, extra?: string) => <I d={d} extra={extra} />;
 
-const NAV: { to: string; key: TKey; perm: string; ic: any }[] = [
+export const NAV: { to: string; key: TKey; perm: string; ic: any }[] = [
   { to: "/", key: "dashboard", perm: "dashboard.view", ic: icon("M3 12l9-8 9 8M5 10v10h5v-6h4v6h5V10") },
   { to: "/repairs/new", key: "newRepair", perm: "repairs.create", ic: icon("M14.7 6.3a4.5 4.5 0 0 0-6 6L3 18l3 3 5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3 3.7-3.7z") },
   { to: "/repairs", key: "repairs", perm: "repairs.view", ic: icon("M4 4h16v16H4z", "M4 9h16M9 9v11") },
@@ -59,7 +59,8 @@ export default function Layout() {
 
   const initials = (user?.full_name || "?").split(" ").map((w: string) => w[0]).slice(0, 2).join("").toUpperCase();
   const myRole = memberships.find((m) => m.business_id === business?.id);
-  const roleLabel = myRole ? (myRole.is_owner ? t("owner") : myRole.status) : "";
+  const activeRole = myRole?.roles?.find((r) => r.id === session.roleId) || myRole?.roles?.[0];
+  const roleLabel = myRole ? (myRole.is_owner ? t("owner") : activeRole?.name || myRole.status) : "";
 
   return (
     <div className="app-shell">
@@ -139,7 +140,8 @@ export default function Layout() {
           </div>
           <button className="btn sm" onClick={logout}>{t("logout")}</button>
         </div>
-        <div className="content"><Outlet /></div>
+        {/* remount pages on tenant switch — never show another business's data */}
+        <div className="content" key={business?.id}><Outlet /></div>
       </div>
     </div>
   );

@@ -86,6 +86,22 @@ def update_member(member_id: int, body: MemberUpdateIn,
     patch = {}
     if body.status:
         patch["status"] = body.status
+    if "custom_permissions" in body.model_fields_set:
+        if m.get("is_owner"):
+            raise conflict("The owner's access cannot be restricted.")
+        cp = body.custom_permissions
+        if cp is not None:
+            invalid = set(cp) - set(ALL_PERMISSIONS)
+            if invalid:
+                raise bad_request(f"Unknown permissions: {sorted(invalid)}")
+            if not ctx.member.get("is_owner"):
+                extra = set(cp) - ctx.permissions
+                if extra:
+                    raise forbidden("You cannot grant permissions you do not "
+                                    f"hold: {sorted(extra)}")
+            patch["custom_permissions"] = sorted(set(cp))
+        else:
+            patch["custom_permissions"] = None
     if patch:
         m = store.update("business_users", member_id, patch)
     if body.role_ids is not None:
@@ -93,6 +109,13 @@ def update_member(member_id: int, body: MemberUpdateIn,
             r = store.get("roles", rid)
             if not r or r.get("business_id") != ctx.business_id:
                 raise bad_request(f"Role {rid} does not belong to this business.")
+            # ordinary managers cannot grant permissions beyond their own (SRS 8.3)
+            if not ctx.member.get("is_owner"):
+                extra = set(r.get("permissions", [])) - ctx.permissions
+                if extra:
+                    raise forbidden("You cannot grant a role containing "
+                                    "permissions you do not hold: "
+                                    f"{sorted(extra)}")
         set_member_roles(member_id, body.role_ids, ctx.business_id)
     audit(ctx.user_id, ctx.business_id, "member.update", "business_users",
           member_id, body.model_dump(exclude_none=True))
